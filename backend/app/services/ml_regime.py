@@ -40,8 +40,9 @@ FEATURE_COLS = [
 
 
 def _model_paths() -> tuple[Path, Path]:
-    cache = get_settings().cache_dir
-    return cache / "swing_regime_rf.joblib", cache / "swing_regime_metrics.json"
+    data_dir = Path(__file__).resolve().parent.parent.parent / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return data_dir / "swing_regime_rf.joblib", data_dir / "swing_regime_metrics.json"
 
 
 def build_feature_frame(stock_df: pd.DataFrame, nifty_df: pd.DataFrame) -> pd.DataFrame:

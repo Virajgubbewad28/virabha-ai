@@ -6,6 +6,8 @@ import CandlestickChart from './components/CandlestickChart'
 import FiveGatePanel from './components/FiveGatePanel'
 import ChecklistDispatch from './components/ChecklistDispatch'
 import SectorScanner from './components/SectorScanner'
+import LandingPage from './components/LandingPage'
+import TradeJournal from './components/TradeJournal'
 
 const QUICK_TICKERS = ['RELIANCE', 'TCS', 'SUNPHARMA', 'TVSMOTOR', 'DLF', 'BAJFINANCE']
 
@@ -28,7 +30,7 @@ function extractFundamentalCards(f) {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('copilot') // copilot | sector
+  const [activeTab, setActiveTab] = useState('landing') // landing | copilot | sector | journal
   const [health, setHealth] = useState(null)
 
   // Controls
@@ -144,64 +146,57 @@ export default function App() {
 
   const fundamentalCards = extractFundamentalCards(currentAnalysis?.fundamentals)
 
+  if (activeTab === 'landing') {
+    return (
+      <LandingPage
+        onLaunchTerminal={(sym) => {
+          if (typeof sym === 'string' && sym.trim()) {
+            runDirectSymbol(sym)
+          } else {
+            setActiveTab('copilot')
+          }
+        }}
+        onOpenSectors={() => setActiveTab('sector')}
+        onOpenJournal={() => setActiveTab('journal')}
+      />
+    )
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-surface">
       {/* 1. TOP STICKY NAVIGATION BAR */}
       <header className="sticky top-0 z-30 bg-surface/85 backdrop-blur-md border-b border-outline-variant">
         <div className="max-w-[1440px] mx-auto px-gutter-lg h-16 flex items-center justify-between gap-gutter-md">
-          {/* Left: Drop-in Custom Logo Slot (/public/logo.png) + Fallback Geometric V */}
-          <div className="flex items-center gap-gutter-sm shrink-0">
-            <div className="w-9 h-9 rounded bg-primary-container border border-primary/40 flex items-center justify-center shrink-0 overflow-hidden">
+          {/* Left: V&V Brand Logo (returns to Landing Page) */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('landing')}
+            className="flex items-center gap-gutter-sm shrink-0 text-left rounded-md p-1 -ml-1 hover:bg-surface-container/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            title="Return to Virabha AI Overview"
+          >
+            <div className="w-9 h-9 rounded-md bg-white/95 border border-ice-cyan/40 p-0.5 flex items-center justify-center shrink-0 overflow-hidden shadow-[0_0_16px_rgba(123,224,255,0.16)]">
               <img
-                src="/logo.png"
-                alt="Virabha AI"
-                className="w-full h-full object-cover"
-                onError={(e) => {
-                  e.currentTarget.style.display = 'none'
-                  if (e.currentTarget.nextSibling) {
-                    e.currentTarget.nextSibling.style.display = 'block'
-                  }
-                }}
+                src="/vv-logo.png"
+                alt="Virabha AI by V&V"
+                className="w-full h-full object-contain"
               />
-              <svg
-                style={{ display: 'none' }}
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                aria-hidden="true"
-              >
-                <path
-                  d="M4 5L12 19L20 5"
-                  stroke="#38BDF8"
-                  strokeWidth="2.4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d="M8.5 5L12 11.5L15.5 5"
-                  stroke="#10B981"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
             </div>
             <div className="flex flex-col">
               <span className="font-headline text-headline-md text-on-surface leading-none">
                 Virabha AI
               </span>
-              <span className="font-label text-label-sm text-on-surface-variant">
-                5-Gate Deterministic Swing Engine
+              <span className="font-mono text-[11px] text-ice-cyan mt-0.5">
+                by V&amp;V • V-GROUPS
               </span>
             </div>
-          </div>
+          </button>
 
           {/* Center: Segmented Tab Switcher */}
-          <div className="inline-flex items-center p-gutter-xs rounded bg-surface-container border border-outline-variant gap-gutter-xs shrink-0">
+          <nav aria-label="Workspace Views" className="inline-flex items-center p-gutter-xs rounded bg-surface-container border border-outline-variant gap-gutter-xs shrink-0">
             <button
               type="button"
               onClick={() => setActiveTab('copilot')}
+              aria-current={activeTab === 'copilot' ? 'page' : undefined}
               className={`px-gutter-md py-gutter-xs rounded-sm font-label text-label-lg transition-colors duration-state-change ${
                 activeTab === 'copilot'
                   ? 'bg-surface-container-highest text-on-surface'
@@ -213,6 +208,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('sector')}
+              aria-current={activeTab === 'sector' ? 'page' : undefined}
               className={`px-gutter-md py-gutter-xs rounded-sm font-label text-label-lg transition-colors duration-state-change ${
                 activeTab === 'sector'
                   ? 'bg-surface-container-highest text-on-surface'
@@ -221,7 +217,19 @@ export default function App() {
             >
               Equal-Weight Sector Scan
             </button>
-          </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('journal')}
+              aria-current={activeTab === 'journal' ? 'page' : undefined}
+              className={`px-gutter-md py-gutter-xs rounded-sm font-label text-label-lg transition-colors duration-state-change ${
+                activeTab === 'journal'
+                  ? 'bg-surface-container-highest text-on-surface'
+                  : 'text-on-surface-variant hover:text-on-surface'
+              }`}
+            >
+              Trade Journal
+            </button>
+          </nav>
 
           {/* Right: 5 Live System Health Pills */}
           <div className="hidden xl:flex items-center gap-gutter-sm shrink-0">
@@ -340,6 +348,8 @@ export default function App() {
       {/* 3. WORKSPACE BODY */}
       {activeTab === 'sector' ? (
         <SectorScanner onSelectSymbol={runDirectSymbol} />
+      ) : activeTab === 'journal' ? (
+        <TradeJournal onSelectSymbol={runDirectSymbol} />
       ) : (
         <main className="flex-1 max-w-[1440px] w-full mx-auto px-gutter-lg py-gutter-md">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-md items-start">

@@ -1,7 +1,16 @@
 import asyncio
+from contextlib import asynccontextmanager
 import logging
 import re
 from typing import Any, Dict, List, Optional
+from app.database import (
+    delete_trade_plan,
+    get_db_backend_name,
+    get_journal_entries,
+    init_db,
+    save_analysis_log,
+    save_trade_plan,
+)
 from app.services.ml_regime import ml_regime_model
 from app.services.rag_engine import rag_engine
 
@@ -30,16 +39,31 @@ from app.services.upstox_client import upstox_client
 logging.basicConfig(level=logging.INFO)
 settings = get_settings()
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    yield
+
+
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
     description="Deterministic 5-Gate Swing Trading & Equity Co-Pilot Backend (NSE MCP + Upstox V3 + Gemini/Groq)",
+    lifespan=lifespan,
 )
 
-# CORS configured for React + Tailwind frontend (Vite default port 5173)
+# CORS configured for local Vite dev, custom production URL, and Cloudflare Pages (*.pages.dev)
+_cors_origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
+if settings.frontend_url.strip():
+    _cors_origins.extend(
+        [u.strip().rstrip("/") for u in settings.frontend_url.split(",") if u.strip()]
+    )
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "*"],
+    allow_origins=_cors_origins,
+    allow_origin_regex=r"https://.*\.pages\.dev",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -170,6 +194,7 @@ async def health_check() -> Dict[str, Any]:
             "nse_mcp_endpoints": [settings.nse_mcp_bhavcopy_url, settings.nse_mcp_cmmkt_url],
             "telegram_configured": bool(settings.telegram_bot_token and settings.telegram_chat_id),
             "n8n_webhook_url": settings.n8n_webhook_url,
+            "database_backend": get_db_backend_name(),
         },
     }
 
@@ -224,38 +249,14 @@ async def analyze_stock(req: AnalyzeRequest) -> AnalyzeResponse:
         user_question=req.user_question,
     )
 
+    save_analysis_log(payload=payload, persona=req.persona.value, llm_provider=provider)
+
     return AnalyzeResponse(
         analysis=payload,
         ai_narrative=narrative,
         llm_provider=provider,
         citations=citations,
     )
-
-
-@app.post("/api/chat")
-async def chat_copilot(req: ChatRequest) -> Dict[str, Any]:
-    """Unified chat endpoint: routes stock queries to the 5-Gate Engine and theory queries to the Playbook."""
-    symbol = _extract_symbol_from_text(req.message)
-    if symbol:
-        analyze_req = AnalyzeRequest(
-            symbol=symbol,
-            capital_inr=req.capital_inr,
-            risk_pct=req.risk_pct,
-            persona=req.persona,
-            enable_3h_heikin_ashi=req.enable_3h_heikin_ashi,
-            user_question=req.message,
-        )
-        result = await analyze_stock(analyze_req)
-        return {"mode": "stock_analysis", **result.model_dump()}
-
-    reply, provider, citations = await answer_general_strategy_chat(req.message, req.persona)
-    return {
-        "mode": "strategy_qa",
-        "ai_narrative": reply,
-        "llm_provider": provider,
-        "citations": citations,
-        "analysis": None,
-    }
 
 
 @app.get("/api/sectors/scan")
@@ -269,8 +270,24 @@ async def scan_equal_weight_sectors(lookback_bars: int = 63) -> Dict[str, Any]:
 
 
 @app.post("/api/dispatch")
-async def dispatch_plan(req: DispatchRequest) -> Dict[str, Any]:
-    return await dispatch_trade_plan(req)
+async def dispatch_verified_plan(req: DispatchRequest) -> Dict[str, Any]:
+    res = await dispatch_trade_plan(req)
+    if res.get("status") != "blocked":
+        res["plan_id"] = save_trade_plan(req, res)
+    return res
+
+
+@app.get("/api/journal")
+async def get_journal(limit: int = 30) -> Dict[str, Any]:
+    return get_journal_entries(limit=limit)
+
+
+@app.delete("/api/journal/{plan_id}")
+async def remove_journal_plan(plan_id: int) -> Dict[str, Any]:
+    if not delete_trade_plan(plan_id):
+        raise HTTPException(status_code=404, detail=f"Trade plan {plan_id} not found")
+    return {"status": "deleted", "plan_id": plan_id}
+
 
 @app.get("/api/ml/status")
 async def ml_and_rag_status() -> Dict[str, Any]:

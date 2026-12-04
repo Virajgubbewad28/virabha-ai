@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     default_capital_inr: float = 100000.0
     default_risk_pct: float = 1.5
 
+    # Cloud Database & CORS
+    database_url: str = ""
+    frontend_url: str = ""
+
     # Local cache directory
     cache_dir: Path = Path(__file__).resolve().parent.parent / ".cache"
 

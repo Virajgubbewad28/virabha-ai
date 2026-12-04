@@ -13,6 +13,11 @@ async function request(path, options = {}) {
   return { ...data, _latencyMs: Math.round(performance.now() - startedAt) }
 }
 
+export const fetchJournal = (limit = 30) => request(`/api/journal?limit=${limit}`)
+
+export const deleteJournalPlan = (planId) =>
+  request(`/api/journal/${planId}`, { method: 'DELETE' })
+
 export const api = {
   health: () => request('/api/health'),
   analyze: (payload) =>
@@ -23,4 +28,6 @@ export const api = {
     request(`/api/sectors/scan?lookback_bars=${lookbackBars}`),
   dispatchPlan: (payload) =>
     request('/api/dispatch', { method: 'POST', body: JSON.stringify(payload) }),
+  fetchJournal,
+  deleteJournalPlan,
 }
