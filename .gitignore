@@ -1,0 +1,13 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+backend/.cache/
+.pytest_cache/
+node_modules/
+dist/
+.DS_Store
+backend/data/*.db
+report/
+ai_chatbot_report_122.docx

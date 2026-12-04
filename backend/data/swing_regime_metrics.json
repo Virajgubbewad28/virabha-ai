@@ -1,0 +1,67 @@
+{
+  "model_type": "RandomForestClassifier (scikit-learn, chronological 80/20 split)",
+  "symbols_trained": [
+    "BAJFINANCE",
+    "CIPLA",
+    "DLF",
+    "HDFCBANK",
+    "ICICIBANK",
+    "INFY",
+    "M&M",
+    "RELIANCE",
+    "SBIN",
+    "SUNPHARMA",
+    "TCS",
+    "TVSMOTOR"
+  ],
+  "train_samples": 2822,
+  "test_samples": 706,
+  "positive_class_rate_pct": 39.52,
+  "accuracy_pct": 42.63,
+  "precision_pct": 33.59,
+  "recall_pct": 46.24,
+  "f1_score": 0.389,
+  "roc_auc": 0.45,
+  "feature_importances": [
+    {
+      "feature": "rs_55d_vs_nifty_pct",
+      "importance": 0.1452
+    },
+    {
+      "feature": "dist_52w_high_pct",
+      "importance": 0.1407
+    },
+    {
+      "feature": "ret_55d_pct",
+      "importance": 0.1272
+    },
+    {
+      "feature": "sma50_vs_sma200_pct",
+      "importance": 0.12
+    },
+    {
+      "feature": "close_vs_sma44_pct",
+      "importance": 0.1027
+    },
+    {
+      "feature": "close_vs_sma20_pct",
+      "importance": 0.0886
+    },
+    {
+      "feature": "atr_pct",
+      "importance": 0.0805
+    },
+    {
+      "feature": "rsi_14",
+      "importance": 0.0746
+    },
+    {
+      "feature": "ret_20d_pct",
+      "importance": 0.0667
+    },
+    {
+      "feature": "vol_ratio_20d",
+      "importance": 0.0537
+    }
+  ]
+}

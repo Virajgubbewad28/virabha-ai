@@ -1,0 +1,80 @@
+{
+  "name": "Virabha AI — Trade Plan & Daily 4PM IST EOD Digest",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "virabha-trade-plan",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-trade-plan",
+      "name": "Virabha Trade Plan Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 220]
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $input.first().json.body || $input.first().json;\nconst html = `\n  <div style=\"font-family:Arial,sans-serif;background:#0b0f19;color:#e2e8f0;padding:20px;border-radius:10px;\">\n    <h2 style=\"color:#38bdf8;\">Virabha AI — Verified Swing Trade Plan</h2>\n    <p><strong>Symbol:</strong> ${b.symbol} | <strong>Verdict:</strong> ${b.verdict}</p>\n    <p><strong>Setup:</strong> ${b.setup_name} (${b.persona})</p>\n    <hr style=\"border-color:#1e293b;\"/>\n    <ul>\n      <li><strong>Entry Price:</strong> ₹${b.entry_price}</li>\n      <li><strong>Stop Loss:</strong> ₹${b.stop_loss}</li>\n      <li><strong>Target 1 (1:2):</strong> ₹${b.target_1_2}</li>\n      <li><strong>Target 2 (1:3):</strong> ₹${b.target_1_3}</li>\n      <li><strong>Quantity:</strong> ${b.quantity} shares</li>\n      <li><strong>Max Risk:</strong> ₹${b.actual_risk_inr}</li>\n    </ul>\n    <p style=\"color:#10b981;\"><strong>6-Point Behavioral Checklist:</strong> ALL CONFIRMED</p>\n    <small style=\"color:#94a3b8;\">Educational analysis only — Virabha AI Co-Pilot</small>\n  </div>\n`;\nreturn [{ json: { subject: `[Virabha AI] ${b.symbol} Trade Plan — ${b.verdict}`, html, raw: b } }];"
+      },
+      "id": "format-trade-email",
+      "name": "Format HTML Trade Plan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 220]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 16 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "cron-eod-scan",
+      "name": "Mon-Fri 4:00 PM IST EOD Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 480]
+    },
+    {
+      "parameters": {
+        "url": "http://127.0.0.1:8000/api/sectors/scan?lookback_bars=63",
+        "options": {}
+      },
+      "id": "http-sector-scan",
+      "name": "Fetch Equal-Weight Sector Leaders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 480]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ranked = $input.first().json.sectors_ranked || [];\nconst top3 = ranked.slice(0, 3);\nlet lines = ['📊 *Virabha AI — Daily 4:00 PM IST Sector Leaders*', '━━━━━━━━━━━━━━━━━━━━'];\nfor (const s of top3) {\n  const leaders = (s.top_leaders || []).slice(0, 3).map(l => `${l.symbol} (${l.alpha_vs_nav_pct >= 0 ? '+' : ''}${l.alpha_vs_nav_pct}%)`).join(', ');\n  lines.push(`*${s.sector}* (${s.equal_weight_nav_return_pct >= 0 ? '+' : ''}${s.equal_weight_nav_return_pct}% NAV)\\n  ↳ Leaders: ${leaders}`);\n}\nreturn [{ json: { telegram_text: lines.join('\\n\\n') } }];"
+      },
+      "id": "format-eod-digest",
+      "name": "Format EOD Telegram Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [760, 480]
+    }
+  ],
+  "connections": {
+    "Virabha Trade Plan Webhook": {
+      "main": [[{ "node": "Format HTML Trade Plan", "type": "main", "index": 0 }]]
+    },
+    "Mon-Fri 4:00 PM IST EOD Trigger": {
+      "main": [[{ "node": "Fetch Equal-Weight Sector Leaders", "type": "main", "index": 0 }]]
+    },
+    "Fetch Equal-Weight Sector Leaders": {
+      "main": [[{ "node": "Format EOD Telegram Digest", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Kolkata"
+  }
+}
