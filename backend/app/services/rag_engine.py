@@ -5,6 +5,7 @@ Hybrid Semantic + Lexical Vector RAG Engine for Virabha AI.
   so retrieval works deterministically at 100% uptime even offline.
 """
 
+import gc
 import json
 import logging
 from pathlib import Path
@@ -70,6 +71,7 @@ class VirabhaRAGEngine:
                 stored = json.loads(VECTOR_STORE_PATH.read_text(encoding="utf-8"))
                 if isinstance(stored, list):
                     docs.extend(stored)
+                del stored
             except Exception as exc:
                 logger.warning("Could not read vector store %s: %s", VECTOR_STORE_PATH, exc)
 
@@ -77,24 +79,29 @@ class VirabhaRAGEngine:
         corpus = [d["text"] for d in docs]
         self._vectorizer = TfidfVectorizer(stop_words="english", max_features=4000, ngram_range=(1, 2))
         self._tfidf_matrix = self._vectorizer.fit_transform(corpus)
+        del corpus
 
-        # Build dense embedding matrix if embeddings were stored
-        emb_dims = {len(d["embedding"]) for d in docs if d.get("embedding")}
+        # Build compact normalized float32 embedding matrix and drop duplicate Python list[float] vectors
+        emb_dims = {len(d["embedding"]) for d in docs if d.get("embedding") is not None}
         if len(emb_dims) == 1:
             dim = next(iter(emb_dims))
             mat = np.zeros((len(docs), dim), dtype=np.float32)
             for idx, d in enumerate(docs):
-                if d.get("embedding"):
-                    vec = np.asarray(d["embedding"], dtype=np.float32)
+                raw_emb = d.pop("embedding", None)
+                if raw_emb is not None and len(raw_emb) == dim:
+                    vec = np.asarray(raw_emb, dtype=np.float32)
                     norm = np.linalg.norm(vec)
                     if norm > 0:
                         mat[idx] = vec / norm
             self._dense_matrix = mat
         else:
+            for d in docs:
+                d.pop("embedding", None)
             self._dense_matrix = None
 
         self._loaded = True
-        logger.info("Virabha RAG loaded %d knowledge chunks.", len(self.documents))
+        gc.collect()
+        logger.info("Virabha RAG loaded %d knowledge chunks (dense float32=%s).", len(self.documents), self._dense_matrix is not None)
 
     def retrieve(self, query: str, top_k: int = 4) -> List[Dict[str, Any]]:
         self.load()

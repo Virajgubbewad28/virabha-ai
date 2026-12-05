@@ -7,8 +7,10 @@ Resilient Market Data Waterfall with TTL caching:
 """
 
 import asyncio
+from collections import OrderedDict
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+import gc
 import logging
 import math
 import time
@@ -25,25 +27,43 @@ from app.services.upstox_client import upstox_client
 
 logger = logging.getLogger(__name__)
 
-# Simple TTL cache: key -> (expires_at, payload)
-_CACHE: Dict[str, Tuple[float, Any]] = {}
+# Bounded LRU/TTL cache: key -> (expires_at, payload)
+_CACHE: OrderedDict[str, Tuple[float, Any]] = OrderedDict()
+MAX_CACHE_ENTRIES = 32
 CACHE_TTL_SECONDS = 900  # 15 minutes
 FUNDAMENTALS_CACHE_TTL_SECONDS = 3600  # 60 minutes
 NEWS_CACHE_TTL_SECONDS = 1800  # 30 minutes
+SECTOR_SCAN_CACHE_TTL_SECONDS = 1800  # 30 minutes
+SECTOR_FETCH_CONCURRENCY = 4
 YFINANCE_ENRICHMENT_TIMEOUT_SECONDS = 2.0
 GOOGLE_NEWS_RSS_URL = "https://news.google.com/rss/search"
 _INDEX_SYMBOLS = {"NIFTY", "NIFTY50", "NIFTY 50", "^NSEI"}
 
 
+def _prune_expired_cache(now: Optional[float] = None) -> None:
+    ts = time.time() if now is None else now
+    expired_keys = [k for k, (exp, _) in _CACHE.items() if exp <= ts]
+    for k in expired_keys:
+        _CACHE.pop(k, None)
+
+
 def _cache_get(key: str) -> Optional[Any]:
     item = _CACHE.get(key)
     if item and item[0] > time.time():
+        _CACHE.move_to_end(key)
         return item[1]
+    if item is not None:
+        _CACHE.pop(key, None)
     return None
 
 
 def _cache_set(key: str, value: Any, ttl: int = CACHE_TTL_SECONDS) -> None:
-    _CACHE[key] = (time.time() + ttl, value)
+    now = time.time()
+    _prune_expired_cache(now)
+    _CACHE[key] = (now + ttl, value)
+    _CACHE.move_to_end(key)
+    while len(_CACHE) > MAX_CACHE_ENTRIES:
+        _CACHE.popitem(last=False)
 
 
 def _clean_opt_float(val: Any, digits: int = 2) -> Optional[float]:
@@ -401,10 +421,58 @@ async def fetch_news_waterfall(
     return result
 
 
+def _extract_slim_close(df: pd.DataFrame, keep_bars: int) -> pd.Series:
+    """Extracts a lightweight float32 Close series normalized to date index so full OHLCV frames can be freed."""
+    series = df["Close"].tail(keep_bars).astype("float32").copy()
+    series.index = series.index.normalize()
+    return series[~series.index.duplicated(keep="last")]
+
+
+async def _fetch_sector_close_series(symbol: str, lookback_bars: int) -> Optional[pd.Series]:
+    """
+    Memory-conscious close-only fetcher for sector scanning:
+    reuses cached DataFrames if hot, otherwise fetches the minimum calendar window needed
+    and drops the full 5-column OHLCV frame immediately without inflating the daily cache.
+    """
+    sym = symbol.upper().strip().replace(".NS", "")
+    keep_bars = lookback_bars + 15
+    cached = _cache_get(f"daily:{sym}")
+    if cached is not None:
+        cached_df = cached[0]
+        if cached_df is not None and len(cached_df) > lookback_bars:
+            return _extract_slim_close(cached_df, keep_bars)
+
+    # Convert trading bars to calendar days cleanly (accounts for weekends/NSE holidays)
+    min_calendar_days = max(lookback_bars + 40, int(math.ceil(lookback_bars * 1.6)) + 40)
+    instrument_key, _ = await upstox_client.resolve_symbol(sym)
+
+    df = pd.DataFrame()
+    if instrument_key and upstox_client.is_configured:
+        df = await upstox_client.get_daily_candles(instrument_key, lookback_days=min_calendar_days)
+
+    if df.empty or len(df) <= lookback_bars:
+        yf_period = (
+            "3mo"
+            if min_calendar_days <= 85
+            else ("6mo" if min_calendar_days <= 175 else ("1y" if min_calendar_days <= 350 else "2y"))
+        )
+        yf_ticker = "^NSEI" if sym in _INDEX_SYMBOLS else f"{sym}.NS"
+        df = await asyncio.to_thread(_fetch_yfinance_sync, yf_ticker, yf_period)
+
+    if df is None or df.empty or len(df) <= lookback_bars:
+        del df
+        return None
+
+    close_series = _extract_slim_close(df, keep_bars)
+    del df
+    return close_series
+
+
 async def compute_equal_weight_sector_nav(sector_name: str, lookback_bars: int = 63) -> Dict[str, Any]:
     """
     Implements Video 2 (Wagner & Pedicelli Equal-Weighted Sector NAV):
     Normalizes each constituent to 100 on the start date and averages equally to remove market-cap skew.
+    Uses bounded concurrency (Semaphore(4)), minimal lookback windows, Close-only arrays, and explicit GC.
     """
     cache_key = f"sector_nav:{sector_name}:{lookback_bars}"
     cached = _cache_get(cache_key)
@@ -415,29 +483,36 @@ async def compute_equal_weight_sector_nav(sector_name: str, lookback_bars: int =
     if not symbols:
         return {}
 
-    async def _safe_fetch(s: str) -> Tuple[str, Optional[pd.DataFrame]]:
-        try:
-            df, _, _, _ = await fetch_daily_ohlcv(s)
-            return s, df
-        except Exception:
-            return s, None
+    sem = asyncio.Semaphore(SECTOR_FETCH_CONCURRENCY)
+
+    async def _safe_fetch(s: str) -> Tuple[str, Optional[pd.Series]]:
+        async with sem:
+            try:
+                series = await _fetch_sector_close_series(s, lookback_bars)
+                return s, series
+            except Exception:
+                return s, None
 
     results = await asyncio.gather(*[_safe_fetch(s) for s in symbols])
-    close_map: Dict[str, pd.Series] = {}
-    for sym, df in results:
-        if df is not None and len(df) > lookback_bars:
-            series = df["Close"].copy()
-            series.index = series.index.normalize()
-            close_map[sym] = series[~series.index.duplicated(keep="last")]
+    close_map: Dict[str, pd.Series] = {
+        sym: series for sym, series in results if series is not None and len(series) > lookback_bars
+    }
+    del results
 
     if len(close_map) < 3:
+        close_map.clear()
+        gc.collect()
         return {}
 
     aligned = pd.DataFrame(close_map).dropna(how="any").tail(lookback_bars + 1)
+    close_map.clear()
     if len(aligned) < 20:
+        del aligned
+        gc.collect()
         return {}
 
     normalized = (aligned / aligned.iloc[0]) * 100.0
+    del aligned
     equal_weight_nav = normalized.mean(axis=1)
     nav_return_pct = round(float(equal_weight_nav.iloc[-1] - 100.0), 2)
 
@@ -448,16 +523,40 @@ async def compute_equal_weight_sector_nav(sector_name: str, lookback_bars: int =
         constituent_returns[col] = ret
         vs_nav_alpha[col] = round(ret - nav_return_pct, 2)
 
+    del normalized, equal_weight_nav
     ranked_leaders = sorted(vs_nav_alpha.items(), key=lambda x: x[1], reverse=True)
 
     payload = {
         "sector": sector_name,
         "lookback_bars": lookback_bars,
-        "constituents_used": len(close_map),
+        "constituents_used": len(constituent_returns),
         "equal_weight_nav_return_pct": nav_return_pct,
         "constituent_returns_pct": constituent_returns,
         "vs_nav_alpha_pct": vs_nav_alpha,
         "top_leaders": [{"symbol": k, "alpha_vs_nav_pct": v} for k, v in ranked_leaders[:4]],
     }
-    _cache_set(cache_key, payload, ttl=1800)
+    _cache_set(cache_key, payload, ttl=SECTOR_SCAN_CACHE_TTL_SECONDS)
+    gc.collect()
     return payload
+
+
+async def scan_all_sectors_equal_weight(lookback_bars: int = 63) -> List[Dict[str, Any]]:
+    """
+    Sequentially scans all 8 NSE sector baskets (1 sector at a time, max 4 concurrent tickers per sector)
+    with explicit GC per sector and a 30-minute compact JSON cache so Render 512MB RAM stays low.
+    """
+    cache_key = f"sector_scan_all:{lookback_bars}"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return cached
+
+    results: List[Dict[str, Any]] = []
+    for sec in NSE_SECTOR_BASKETS:
+        res = await compute_equal_weight_sector_nav(sec, lookback_bars=lookback_bars)
+        if res:
+            results.append(res)
+        gc.collect()
+
+    ranked = sorted(results, key=lambda x: x["equal_weight_nav_return_pct"], reverse=True)
+    _cache_set(cache_key, ranked, ttl=SECTOR_SCAN_CACHE_TTL_SECONDS)
+    return ranked

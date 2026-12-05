@@ -178,3 +178,65 @@ def test_news_waterfall_google_rss_fallback_and_cache(monkeypatch):
     items2 = asyncio.run(market_data.fetch_news_waterfall("RELIANCE", "NSE_EQ|INE002A01018", limit=5))
     assert items2 == items1
     assert rss_calls["count"] == 1
+
+
+def test_cache_eviction_caps_at_32_entries():
+    for idx in range(40):
+        market_data._cache_set(f"k:{idx}", idx, ttl=600)
+
+    assert len(market_data._CACHE) == market_data.MAX_CACHE_ENTRIES == 32
+    assert "k:0" not in market_data._CACHE
+    assert "k:7" not in market_data._CACHE
+    assert "k:8" in market_data._CACHE
+    assert "k:39" in market_data._CACHE
+
+
+def test_sector_scan_bounded_concurrency_minimal_lookback_and_cache(monkeypatch):
+    import numpy as np
+    import pandas as pd
+
+    in_flight = 0
+    max_in_flight = 0
+    lookbacks_requested = []
+    dates = pd.date_range("2026-06-01", periods=80, freq="B")
+
+    async def fake_resolve(_sym):
+        return "NSE_EQ|TEST", None
+
+    async def fake_get_daily_candles(_ikey, lookback_days=750):
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        lookbacks_requested.append(lookback_days)
+        await asyncio.sleep(0.01)
+        in_flight -= 1
+        vals = np.linspace(100.0, 112.0, len(dates))
+        return pd.DataFrame(
+            {"Open": vals, "High": vals, "Low": vals, "Close": vals, "Volume": 1000.0},
+            index=dates,
+        )
+
+    monkeypatch.setattr(market_data.upstox_client, "resolve_symbol", fake_resolve)
+    monkeypatch.setattr(market_data.upstox_client, "get_daily_candles", fake_get_daily_candles)
+    monkeypatch.setattr(market_data.upstox_client.settings, "upstox_analytics_token", "test-token")
+
+    ranked1 = asyncio.run(market_data.scan_all_sectors_equal_weight(lookback_bars=63))
+    assert len(ranked1) > 0
+    assert max_in_flight <= market_data.SECTOR_FETCH_CONCURRENCY == 4
+    assert all(days < 200 for days in lookbacks_requested)
+
+    calls_after_first = len(lookbacks_requested)
+    ranked2 = asyncio.run(market_data.scan_all_sectors_equal_weight(lookback_bars=63))
+    assert ranked2 == ranked1
+    assert len(lookbacks_requested) == calls_after_first
+
+
+def test_rag_engine_uses_float32_embeddings_without_python_lists():
+    import numpy as np
+    from app.services.rag_engine import rag_engine
+
+    rag_engine.load(force_reload=True)
+    assert len(rag_engine.documents) >= 200
+    assert all("embedding" not in doc for doc in rag_engine.documents)
+    if rag_engine._dense_matrix is not None:
+        assert rag_engine._dense_matrix.dtype == np.float32

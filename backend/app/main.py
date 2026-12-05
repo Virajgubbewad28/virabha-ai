@@ -31,6 +31,7 @@ from app.services.market_data import (
     fetch_daily_ohlcv,
     fetch_fundamentals_waterfall,
     fetch_news_waterfall,
+    scan_all_sectors_equal_weight,
 )
 from app.services.notifier import dispatch_trade_plan
 from app.services.nse_mcp import nse_mcp_client
@@ -263,10 +264,7 @@ async def analyze_stock(req: AnalyzeRequest) -> AnalyzeResponse:
 @app.get("/api/sectors/scan")
 async def scan_equal_weight_sectors(lookback_bars: int = 63) -> Dict[str, Any]:
     """Ranks NSE sectors using Equal-Weighted NAV (Video 2 — Wagner & Pedicelli)."""
-    tasks = [compute_equal_weight_sector_nav(sec, lookback_bars=lookback_bars) for sec in NSE_SECTOR_BASKETS]
-    results = await asyncio.gather(*tasks)
-    valid = [r for r in results if r]
-    ranked = sorted(valid, key=lambda x: x["equal_weight_nav_return_pct"], reverse=True)
+    ranked = await scan_all_sectors_equal_weight(lookback_bars=lookback_bars)
     return {"lookback_bars": lookback_bars, "sectors_ranked": ranked}
 
 
