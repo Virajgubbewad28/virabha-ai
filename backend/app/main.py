@@ -30,6 +30,7 @@ from app.services.market_data import (
     compute_equal_weight_sector_nav,
     fetch_daily_ohlcv,
     fetch_fundamentals_waterfall,
+    fetch_news_waterfall,
 )
 from app.services.notifier import dispatch_trade_plan
 from app.services.nse_mcp import nse_mcp_client
@@ -217,7 +218,7 @@ async def analyze_stock(req: AnalyzeRequest) -> AnalyzeResponse:
     tasks: List[Any] = [
         compute_equal_weight_sector_nav(sector_name) if (req.include_sector_nav and sector_name) else asyncio.sleep(0, result=None),
         fetch_fundamentals_waterfall(symbol, isin),
-        upstox_client.get_news(instrument_key, limit=4),
+        fetch_news_waterfall(symbol, instrument_key, limit=5),
         nse_mcp_client.get_market_context(symbol),
         upstox_client.get_3h_candles(instrument_key) if (req.enable_3h_heikin_ashi and instrument_key) else asyncio.sleep(0, result=None),
     ]

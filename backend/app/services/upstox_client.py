@@ -3,6 +3,7 @@ Upstox V3/V2 Read-Only Analytics Client.
 Uses the 1-Year Analytics Token (no daily OAuth expiry, no static IP needed for market data/fundamentals/news).
 """
 
+import asyncio
 import gzip
 import json
 import logging
@@ -153,25 +154,27 @@ class UpstoxClient:
         return merged[~merged.index.duplicated(keep="last")]
 
     async def get_fundamentals(self, isin: Optional[str]) -> Dict[str, Any]:
-        """Fetches company key financial ratios + profile for Investor Mode."""
+        """Fetches company key financial ratios + profile concurrently for Investor Mode."""
         if not self.is_configured or not isin:
             return {}
 
         result: Dict[str, Any] = {}
         try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
-                r_ratios = await client.get(
-                    f"{self.base_url}/v2/fundamentals/{isin}/key-ratios",
-                    headers=self._headers(),
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                r_ratios, r_profile = await asyncio.gather(
+                    client.get(
+                        f"{self.base_url}/v2/fundamentals/{isin}/key-ratios",
+                        headers=self._headers(),
+                    ),
+                    client.get(
+                        f"{self.base_url}/v2/fundamentals/{isin}/profile",
+                        headers=self._headers(),
+                    ),
+                    return_exceptions=True,
                 )
-                if r_ratios.status_code == 200:
+                if isinstance(r_ratios, httpx.Response) and r_ratios.status_code == 200:
                     result["key_ratios"] = r_ratios.json().get("data", {})
-
-                r_profile = await client.get(
-                    f"{self.base_url}/v2/fundamentals/{isin}/profile",
-                    headers=self._headers(),
-                )
-                if r_profile.status_code == 200:
+                if isinstance(r_profile, httpx.Response) and r_profile.status_code == 200:
                     result["profile"] = r_profile.json().get("data", {})
         except Exception as exc:
             logger.warning("Upstox fundamentals fetch failed for %s: %s", isin, exc)
@@ -182,7 +185,7 @@ class UpstoxClient:
         if not self.is_configured or not instrument_key:
             return []
         try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
+            async with httpx.AsyncClient(timeout=4.0) as client:
                 resp = await client.get(
                     f"{self.base_url}/v2/news",
                     params={"category": "instrument_keys", "instrument_keys": instrument_key},
